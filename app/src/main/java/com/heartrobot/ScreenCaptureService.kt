@@ -1,363 +1,277 @@
 package com.heartrobot
 
-import android.app.*
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.graphics.*
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.Typeface
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.os.*
-import android.view.*
-import kotlin.math.max
-import kotlin.math.min
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.util.DisplayMetrics
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class ScreenCaptureService : Service() {
 
-    private var projection: MediaProjection? = null
-    private var display: VirtualDisplay? = null
-    private var reader: ImageReader? = null
-    private var thread: HandlerThread? = null
-    private var handler: Handler? = null
+    companion object {
+        const val ACTION_START = "com.heartrobot.ACTION_START"
+        const val ACTION_STOP = "com.heartrobot.ACTION_STOP"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_PREVIEW_MODE = "preview_mode"
 
-    private lateinit var wm: WindowManager
-    private var frame: ScanFrame? = null
-    private lateinit var params: WindowManager.LayoutParams
+        private const val CHANNEL_ID = "heart_robot_capture_channel"
+        private const val NOTIFICATION_ID = 1001
+    }
 
-    private val detector = HeartDetector()
-    private val main = Handler(Looper.getMainLooper())
+    private var mediaProjection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var imageReader: ImageReader? = null
+    private var imageThread: HandlerThread? = null
+    private var imageHandler: Handler? = null
 
-    @Volatile private var busy = false
-    @Volatile private var scanX = 0
-    @Volatile private var scanY = 0
-    @Volatile private var scanW = 0
-    @Volatile private var scanH = 0
+    private var windowManager: WindowManager? = null
+    private var overlayView: ScanOverlayView? = null
+    private var overlayParams: WindowManager.LayoutParams? = null
 
-    private var lastScan = 0L
-    private var lastTapX = -1000f
-    private var lastTapY = -1000f
-    private var lastTapTime = 0L
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var automationJob: Job? = null
 
-    override fun onStartCommand(
-        intent: Intent?,
-        flags: Int,
-        startId: Int
-    ): Int {
+    private var screenWidth = 1080
+    private var screenHeight = 1920
+    private var screenDensityDpi = 420
+    private var densityScale = 2.625f
 
-        createChannel()
+    private lateinit var heartDetector: HeartDetector
 
-        val notification = if (Build.VERSION.SDK_INT >= 26) {
-            Notification.Builder(this, "heart_robot")
-        } else {
-            Notification.Builder(this)
-        }.setContentTitle("Heart Robot")
-            .setContentText("Scanning selected area")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setOngoing(true)
-            .build()
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-        startForeground(1, notification)
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager?.defaultDisplay?.getRealMetrics(metrics)
+        screenWidth = metrics.widthPixels
+        screenHeight = metrics.heightPixels
+        screenDensityDpi = metrics.densityDpi
+        densityScale = metrics.density
 
-        val resultCode = intent?.getIntExtra("resultCode", 0) ?: 0
+        heartDetector = HeartDetector(densityScale)
+        createNotificationChannel()
+    }
 
-        val data = if (Build.VERSION.SDK_INT >= 33) {
-            intent?.getParcelableExtra("data", Intent::class.java)
-        } else {
-            @Suppress("DEPRECATION")
-            intent?.getParcelableExtra<Intent>("data")
-        } ?: run {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        wm = getSystemService(WINDOW_SERVICE) as WindowManager
-        showFrame()
-
-        val manager =
-            getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-
-        projection = manager.getMediaProjection(resultCode, data)
-
-        projection?.registerCallback(
-            object : MediaProjection.Callback() {
-                override fun onStop() {
-                    stopSelf()
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopEverythingAndSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val resultData: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
-            },
-            main
+                val previewMode = intent.getBooleanExtra(EXTRA_PREVIEW_MODE, false)
+
+                if (resultCode != Activity.RESULT_OK || resultData == null) {
+                    stopEverythingAndSelf()
+                    return START_NOT_STICKY
+                }
+
+                startAsForeground()
+                cleanupCaptureResources()
+                removeOverlay()
+
+                RobotController.setRunning(previewMode)
+                setupOverlay()
+                setupMediaProjection(resultCode, resultData)
+                startAutomationLoop()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startAsForeground() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = Intent(this, MainActivity::class.java)
+        val openPending = PendingIntent.getActivity(
+            this, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val metrics = resources.displayMetrics
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
+        val stopIntent = Intent(this, ScreenCaptureService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPending = PendingIntent.getService(
+            this, 1, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
-        thread = HandlerThread("HeartScanner").apply { start() }
-        handler = Handler(thread!!.looper)
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Heart Robot Active")
+            .setContentText("Scanning inside selected rectangle")
+            .setSmallIcon(android.R.drawable.ic_menu_search)
+            .setContentIntent(openPending)
+            .addAction(android.R.drawable.ic_media_pause, "STOP", stopPending)
+            .setOngoing(true)
+            .build()
+    }
 
-        reader = ImageReader.newInstance(
-            width,
-            height,
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Heart Robot Screen Capture",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val manager = getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun setupMediaProjection(resultCode: Int, data: Intent) {
+        val projectionManager =
+            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+
+        imageThread = HandlerThread("HeartRobotCaptureThread").apply { start() }
+        imageHandler = Handler(imageThread!!.looper)
+
+        mediaProjection = projectionManager.getMediaProjection(resultCode, data).apply {
+            registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopEverythingAndSelf()
+                }
+            }, imageHandler)
+        }
+
+        imageReader = ImageReader.newInstance(
+            screenWidth,
+            screenHeight,
             PixelFormat.RGBA_8888,
             2
         )
 
-        reader?.setOnImageAvailableListener({ source ->
-
-            val image = source.acquireLatestImage()
-                ?: return@setOnImageAvailableListener
-
-            val now = SystemClock.elapsedRealtime()
-
-            if (busy || now - lastScan < 1200) {
-                image.close()
-                return@setOnImageAvailableListener
-            }
-
-            busy = true
-            lastScan = now
-
-            try {
-                val plane = image.planes[0]
-                val paddedWidth = plane.rowStride / plane.pixelStride
-
-                val padded = Bitmap.createBitmap(
-                    paddedWidth,
-                    image.height,
-                    Bitmap.Config.ARGB_8888
-                )
-
-                padded.copyPixelsFromBuffer(plane.buffer)
-
-                val full = Bitmap.createBitmap(
-                    padded,
-                    0,
-                    0,
-                    image.width,
-                    image.height
-                )
-
-                padded.recycle()
-
-                val x = scanX.coerceIn(0, full.width - 1)
-                val y = scanY.coerceIn(0, full.height - 1)
-                val right = min(full.width, x + scanW)
-                val bottom = min(full.height, y + scanH)
-
-                if (right > x && bottom > y) {
-                    val crop = Bitmap.createBitmap(
-                        full,
-                        x,
-                        y,
-                        right - x,
-                        bottom - y
-                    )
-
-                    val hearts = detector.detect(crop)
-                    crop.recycle()
-
-                    main.post {
-                        frame?.count = hearts.size
-                        frame?.invalidate()
-                    }
-
-                    val point = hearts.firstOrNull()
-
-                    if (point != null) {
-                        val tapX = x + point.x
-                        val tapY = y + point.y
-                        val tapTime = SystemClock.elapsedRealtime()
-
-                        val samePlace =
-                            kotlin.math.abs(tapX - lastTapX) < 12 &&
-                            kotlin.math.abs(tapY - lastTapY) < 12
-
-                        if (!samePlace || tapTime - lastTapTime > 5000) {
-                            lastTapX = tapX
-                            lastTapY = tapY
-                            lastTapTime = tapTime
-
-                            main.post {
-                                HeartAccessibilityService.instance
-                                    ?.tapAt(tapX, tapY)
-                            }
-                        }
-                    }
-                }
-
-                full.recycle()
-
-            } catch (_: Exception) {
-            } finally {
-                image.close()
-                busy = false
-            }
-
-        }, handler)
-
-        display = projection?.createVirtualDisplay(
-            "HeartRobot",
-            width,
-            height,
-            metrics.densityDpi,
+        virtualDisplay = mediaProjection?.createVirtualDisplay(
+            "HeartRobotDisplay",
+            screenWidth,
+            screenHeight,
+            screenDensityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader?.surface,
+            imageReader?.surface,
             null,
-            handler
+            imageHandler
         )
-
-        return START_NOT_STICKY
     }
 
-    private fun showFrame() {
-        val metrics = resources.displayMetrics
+    private fun setupOverlay() {
+        val defaultW = (screenWidth * 0.45f).toInt().coerceAtLeast(240)
+        val defaultH = (screenHeight * 0.50f).toInt().coerceAtLeast(300)
+        val defaultX = (screenWidth - defaultW - 16)
+        val defaultY = (screenHeight - defaultH) / 2
 
-        val width = (metrics.widthPixels * 0.55f).toInt()
-        val height = (150 * metrics.density).toInt()
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
 
-        params = WindowManager.LayoutParams(
-            width,
-            height,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+        val params = WindowManager.LayoutParams(
+            defaultW,
+            defaultH,
+            defaultX,
+            defaultY,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = metrics.widthPixels / 4
-            y = metrics.heightPixels / 3
         }
 
-        scanX = params.x
-        scanY = params.y
-        scanW = params.width
-        scanH = params.height
+        val view = ScanOverlayView(this)
+        overlayParams = params
+        overlayView = view
 
-        frame = ScanFrame(this)
-        wm.addView(frame, params)
+        windowManager?.addView(view, params)
+        updateScanBounds()
     }
 
-    inner class ScanFrame(context: Context) : View(context) {
+    /**
+     * Temporarily makes the overlay pass-through so AccessibilityService taps/scrolls
+     * go directly to TikTok underneath instead of hitting the overlay window.
+     */
+    private fun setOverlayPassThrough(passThrough: Boolean) {
+        val view = overlayView ?: return
+        val params = overlayParams ?: return
+        val wm = windowManager ?: return
 
-        var count = 0
-
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        private var startX = 0f
-        private var startY = 0f
-        private var oldX = 0
-        private var oldY = 0
-        private var oldW = 0
-        private var oldH = 0
-        private var resizing = false
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 4f
-            paint.color = Color.CYAN
-
-            canvas.drawRect(
-                2f,
-                2f,
-                width - 2f,
-                height - 2f,
-                paint
-            )
-
-            paint.style = Paint.Style.FILL
-            canvas.drawCircle(
-                width - 18f,
-                height - 18f,
-                12f,
-                paint
-            )
-
-            paint.color = Color.WHITE
-            paint.textSize = 18f
-
-            canvas.drawText(
-                "Hearts: $count",
-                12f,
-                25f,
-                paint
-            )
+        if (passThrough) {
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         }
-
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            when (event.action) {
-
-                MotionEvent.ACTION_DOWN -> {
-                    startX = event.rawX
-                    startY = event.rawY
-
-                    oldX = params.x
-                    oldY = params.y
-                    oldW = params.width
-                    oldH = params.height
-
-                    resizing =
-                        event.x > width - 45 &&
-                        event.y > height - 45
-
-                    return true
-                }
-
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - startX).toInt()
-                    val dy = (event.rawY - startY).toInt()
-
-                    if (resizing) {
-                        params.width = max(100, oldW + dx)
-                        params.height = max(80, oldH + dy)
-                    } else {
-                        params.x = oldX + dx
-                        params.y = oldY + dy
-                    }
-
-                    scanX = params.x
-                    scanY = params.y
-                    scanW = params.width
-                    scanH = params.height
-
-                    wm.updateViewLayout(this, params)
-                    return true
-                }
-
-                MotionEvent.ACTION_UP -> return true
-            }
-
-            return true
-        }
-    }
-
-    private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(
-                "heart_robot",
-                "Heart Robot",
-                NotificationManager.IMPORTANCE_LOW
-            )
-
-            getSystemService(NotificationManager::class.java)
-                .createNotificationChannel(channel)
-        }
-    }
-
-    override fun onDestroy() {
         try {
-            frame?.let { wm.removeView(it) }
+            wm.updateViewLayout(view, params)
         } catch (_: Exception) {
         }
-
-        display?.release()
-        reader?.close()
-        projection?.stop()
-        thread?.quitSafely()
-
-        super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-}
+    private fun updateScanBounds() {
+        val view = overlayView ?: return
+        val location = IntArray(2)
+        view.getLocationOnScreen(location)
+        val topHeaderH = (44f * densityScale).toInt()
+        val inset = (6f * densityScale).toInt()
+        val rect = Rect(
+            (location[0] + inset).coerceIn(0, screenWidth),
+            (location[1] + topHeaderH).coerceIn(0, screenHeight),
+            (location[0] + view.width - inset).coerceIn(0, screenWidth),
+            (location[1] + view.height - inset).coerceIn(0, screenHeight)
+        )
