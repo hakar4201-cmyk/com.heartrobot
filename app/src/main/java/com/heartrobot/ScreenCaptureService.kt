@@ -263,13 +263,15 @@ class ScreenCaptureService : Service() {
         val view = overlayView ?: return
         val location = IntArray(2)
         view.getLocationOnScreen(location)
+        val locX = location.getOrElse(0) { 0 }
+        val locY = location.getOrElse(1) { 0 }
         val topHeaderH = (44f * densityScale).toInt()
         val inset = (6f * densityScale).toInt()
         val rect = Rect(
-            (location[0] + inset).coerceIn(0, screenWidth),
-            (location[1] + topHeaderH).coerceIn(0, screenHeight),
-            (location[0] + view.width - inset).coerceIn(0, screenWidth),
-            (location[1] + view.height - inset).coerceIn(0, screenHeight)
+            (locX + inset).coerceIn(0, screenWidth),
+            (locY + topHeaderH).coerceIn(0, screenHeight),
+            (locX + view.width - inset).coerceIn(0, screenWidth),
+            (locY + view.height - inset).coerceIn(0, screenHeight)
         )
         RobotController.scanRectScreen = rect
     }
