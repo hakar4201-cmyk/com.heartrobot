@@ -276,10 +276,18 @@ class ScreenCaptureService : Service() {
         virtualDisplay = null; imageReader = null; mediaProjection = null; imageThread = null
     }
 
-    private fun removeOverlay() {
-        overlayView?.let { try { windowManager?.removeView(it) } catch (_: Exception) {} }
-        overlayView = null; overlayParams = null
+        private fun removeOverlay() {
+        val view = overlayView
+        if (view != null) {
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        overlayView = null
+        overlayParams = null
     }
+
 
     private fun stopEverythingAndSelf() {
         cleanupCaptureResources()
