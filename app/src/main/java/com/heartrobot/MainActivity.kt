@@ -5,8 +5,11 @@ import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.content.Intent
 
 class MainActivity : Activity() {
+
+    private val robot = RobotController()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -23,10 +26,18 @@ class MainActivity : Activity() {
 
         val startButton = Button(this).apply {
             text = "START"
+            setOnClickListener {
+                startActivity(
+                    Intent("android.settings.ACCESSIBILITY_SETTINGS")
+                )
+            }
         }
 
         val stopButton = Button(this).apply {
             text = "STOP"
+            setOnClickListener {
+                robot.stop()
+            }
         }
 
         layout.addView(title)
