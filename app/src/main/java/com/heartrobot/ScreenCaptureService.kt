@@ -1,4 +1,3 @@
-```kotlin
 package com.heartrobot
 
 import android.app.Service
@@ -115,4 +114,3 @@ class ScreenCaptureService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
-```
