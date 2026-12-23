@@ -268,7 +268,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun cleanupCaptureResources() {
-        automationJob?.cancel()
+                automationJob?.cancel(null)
         try { virtualDisplay?.release() } catch (_: Exception) {}
         try { imageReader?.close() } catch (_: Exception) {}
         try { mediaProjection?.stop() } catch (_: Exception) {}
