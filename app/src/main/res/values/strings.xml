@@ -1,1 +1,4 @@
-
+<resources>
+    <string name="app_name">Heart Robot</string>
+    <string name="accessibility_service_description">Heart Robot uses accessibility to tap and scroll on TikTok when you start it.</string>
+</resources>
