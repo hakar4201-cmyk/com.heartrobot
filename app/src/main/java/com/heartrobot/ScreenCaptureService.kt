@@ -194,11 +194,11 @@ class ScreenCaptureService : Service() {
             (loc[1] + view.height - inset).coerceIn(0, screenHeight)
         )
     }
-    private fun startAutomationLoop() {
+        private fun startAutomationLoop() {
         automationJob?.cancel()
         automationJob = serviceScope.launch {
             delay(500L)
-            val tappedY = mutableListOf(0f).apply { clear() }
+            val tappedY = ArrayList<Float>()
             var emptyScrolls = 0
             while (isActive && RobotController.isActive()) {
                 updateScanBounds()
@@ -282,7 +282,6 @@ class ScreenCaptureService : Service() {
     }
 
     private fun stopEverythingAndSelf() {
-        RobotController.stopAll()
         cleanupCaptureResources()
         removeOverlay()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
@@ -291,10 +290,9 @@ class ScreenCaptureService : Service() {
     }
 
     override fun onDestroy() {
-        RobotController.stopAll(); cleanupCaptureResources(); removeOverlay(); serviceScope.cancel()
+        cleanupCaptureResources(); removeOverlay(); serviceScope.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
-
