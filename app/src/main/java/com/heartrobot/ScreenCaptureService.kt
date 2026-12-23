@@ -25,15 +25,13 @@ class ScreenCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
 
     private val detector = HeartDetector()
+    private var lastAnalysisTime = 0L
 
-    private var lastTapX = -1f
-    private var lastTapY = -1f
-    private var lastTapTime = 0L
+    private val channelId = "heart_robot"
 
     private val projectionCallback =
         object : MediaProjection.Callback() {
@@ -51,14 +49,7 @@ class ScreenCaptureService : Service() {
     ): Int {
 
         createNotificationChannel()
-
-        val notification = Notification.Builder(this, "heart_robot")
-            .setContentTitle("Heart Robot")
-            .setContentText("Screen capture is active")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
-            .build()
-
-        startForeground(1, notification)
+        startForeground(1, makeNotification("Screen test starting"))
 
         val resultCode = intent?.getIntExtra("resultCode", 0) ?: 0
 
@@ -69,112 +60,125 @@ class ScreenCaptureService : Service() {
             intent?.getParcelableExtra("data")
         }
 
-        if (data != null) {
-            val manager = getSystemService(
-                Context.MEDIA_PROJECTION_SERVICE
-            ) as MediaProjectionManager
-
-            projection = manager.getMediaProjection(resultCode, data)
-
-            projection?.registerCallback(
-                projectionCallback,
-                Handler(Looper.getMainLooper())
-            )
-
-            val metrics = resources.displayMetrics
-            val width = metrics.widthPixels
-            val height = metrics.heightPixels
-
-            captureThread = HandlerThread("HeartCapture").apply {
-                start()
-            }
-            captureHandler = Handler(captureThread!!.looper)
-
-            imageReader = ImageReader.newInstance(
-                width,
-                height,
-                PixelFormat.RGBA_8888,
-                2
-            )
-
-            imageReader?.setOnImageAvailableListener({ reader ->
-                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
-
-                try {
-                    val plane = image.planes[0]
-                    val buffer = plane.buffer
-                    val pixelStride = plane.pixelStride
-                    val rowStride = plane.rowStride
-                    val paddedWidth = rowStride / pixelStride
-
-                    val paddedBitmap = Bitmap.createBitmap(
-                        paddedWidth,
-                        image.height,
-                        Bitmap.Config.ARGB_8888
-                    )
-
-                    paddedBitmap.copyPixelsFromBuffer(buffer)
-
-                    val bitmap = Bitmap.createBitmap(
-                        paddedBitmap,
-                        0,
-                        0,
-                        image.width,
-                        image.height
-                    )
-
-                    paddedBitmap.recycle()
-
-                    val points = detector.detect(bitmap)
-                    bitmap.recycle()
-
-                    val now = SystemClock.elapsedRealtime()
-
-                    val target = points.firstOrNull { point ->
-                        val samePoint =
-                            kotlin.math.abs(point.x - lastTapX) < 45 &&
-                            kotlin.math.abs(point.y - lastTapY) < 45
-
-                        !samePoint || now - lastTapTime > 5000
-                    }
-
-                    if (target != null &&
-                        now - lastTapTime > 700
-                    ) {
-                        val service = HeartAccessibilityService.instance
-
-                        if (service?.tapAt(target.x, target.y) == true) {
-                            lastTapX = target.x
-                            lastTapY = target.y
-                            lastTapTime = now
-                        }
-                    }
-
-                } catch (_: Exception) {
-                } finally {
-                    image.close()
-                }
-            }, captureHandler)
-
-            virtualDisplay = projection?.createVirtualDisplay(
-                "HeartRobotScreen",
-                width,
-                height,
-                metrics.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader?.surface,
-                null,
-                null
-            )
+        if (data == null) {
+            stopSelf()
+            return START_NOT_STICKY
         }
 
+        val manager = getSystemService(
+            Context.MEDIA_PROJECTION_SERVICE
+        ) as MediaProjectionManager
+
+        projection = manager.getMediaProjection(resultCode, data)
+
+        projection?.registerCallback(
+            projectionCallback,
+            Handler(Looper.getMainLooper())
+        )
+
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+
+        captureThread = HandlerThread("HeartCapture").apply {
+            start()
+        }
+
+        captureHandler = Handler(captureThread!!.looper)
+
+        imageReader = ImageReader.newInstance(
+            width,
+            height,
+            PixelFormat.RGBA_8888,
+            2
+        )
+
+        imageReader?.setOnImageAvailableListener({ reader ->
+
+            val image = reader.acquireLatestImage()
+                ?: return@setOnImageAvailableListener
+
+            try {
+                val now = SystemClock.elapsedRealtime()
+
+                if (now - lastAnalysisTime < 1000) {
+                    return@setOnImageAvailableListener
+                }
+
+                lastAnalysisTime = now
+
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val paddedWidth = rowStride / pixelStride
+
+                val paddedBitmap = Bitmap.createBitmap(
+                    paddedWidth,
+                    image.height,
+                    Bitmap.Config.ARGB_8888
+                )
+
+                paddedBitmap.copyPixelsFromBuffer(buffer)
+
+                val bitmap = Bitmap.createBitmap(
+                    paddedBitmap,
+                    0,
+                    0,
+                    image.width,
+                    image.height
+                )
+
+                paddedBitmap.recycle()
+
+                val points = detector.detect(bitmap)
+                bitmap.recycle()
+
+                val message = "Test: ${points.size} possible hearts found"
+
+                getSystemService(NotificationManager::class.java)
+                    .notify(1, makeNotification(message))
+
+            } catch (_: Exception) {
+            } finally {
+                image.close()
+            }
+
+        }, captureHandler)
+
+        virtualDisplay = projection?.createVirtualDisplay(
+            "HeartRobotScreen",
+            width,
+            height,
+            metrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            imageReader?.surface,
+            null,
+            null
+        )
+
         return START_NOT_STICKY
+    }
+
+    private fun makeNotification(message: String): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, channelId)
+        } else {
+            Notification.Builder(this)
+        }
+
+        return builder
+            .setContentTitle("Heart Robot")
+            .setContentText(message)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setOnlyAlertOnce(true)
+            .build()
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                "heart_robot",
+                channelId,
                 "Heart Robot",
                 NotificationManager.IMPORTANCE_LOW
             )
