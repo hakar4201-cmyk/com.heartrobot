@@ -1,3 +1,4 @@
+```kotlin
 package com.heartrobot
 
 import android.app.Service
@@ -14,12 +15,23 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 
 class ScreenCaptureService : Service() {
 
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+
+    private val projectionCallback =
+        object : MediaProjection.Callback() {
+            override fun onStop() {
+                virtualDisplay?.release()
+                imageReader?.close()
+                stopSelf()
+            }
+        }
 
     override fun onStartCommand(
         intent: Intent?,
@@ -52,6 +64,11 @@ class ScreenCaptureService : Service() {
             ) as MediaProjectionManager
 
             projection = manager.getMediaProjection(resultCode, data)
+
+            projection?.registerCallback(
+                projectionCallback,
+                Handler(Looper.getMainLooper())
+            )
 
             val metrics = resources.displayMetrics
             val width = metrics.widthPixels
@@ -98,3 +115,4 @@ class ScreenCaptureService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
+```
