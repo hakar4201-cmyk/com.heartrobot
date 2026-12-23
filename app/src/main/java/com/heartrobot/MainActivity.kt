@@ -1,18 +1,25 @@
 package com.heartrobot
 
 import android.app.Activity
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.content.Intent
 
 class MainActivity : Activity() {
 
-    private val robot = RobotController()
+    private lateinit var captureManager: MediaProjectionManager
+
+    private val captureRequest = 1001
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        captureManager = getSystemService(
+            MEDIA_PROJECTION_SERVICE
+        ) as MediaProjectionManager
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -27,8 +34,9 @@ class MainActivity : Activity() {
         val startButton = Button(this).apply {
             text = "START"
             setOnClickListener {
-                startActivity(
-                    Intent("android.settings.ACCESSIBILITY_SETTINGS")
+                startActivityForResult(
+                    captureManager.createScreenCaptureIntent(),
+                    captureRequest
                 )
             }
         }
@@ -36,7 +44,9 @@ class MainActivity : Activity() {
         val stopButton = Button(this).apply {
             text = "STOP"
             setOnClickListener {
-                robot.stop()
+                stopService(
+                    Intent(this@MainActivity, ScreenCaptureService::class.java)
+                )
             }
         }
 
@@ -45,5 +55,29 @@ class MainActivity : Activity() {
         layout.addView(stopButton)
 
         setContentView(layout)
+    }
+
+    @Deprecated("Deprecated in Android")
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode == captureRequest &&
+            resultCode == RESULT_OK &&
+            data != null
+        ) {
+            val serviceIntent = Intent(
+                this,
+                ScreenCaptureService::class.java
+            ).apply {
+                putExtra("resultCode", resultCode)
+                putExtra("data", data)
+            }
+
+            startForegroundService(serviceIntent)
+        }
     }
 }
