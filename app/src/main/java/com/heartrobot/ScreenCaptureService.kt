@@ -243,10 +243,6 @@ class ScreenCaptureService : Service() {
         updateScanBounds()
     }
 
-    /**
-     * Temporarily makes the overlay pass-through so AccessibilityService taps/scrolls
-     * go directly to TikTok underneath instead of hitting the overlay window.
-     */
     private fun setOverlayPassThrough(passThrough: Boolean) {
         val view = overlayView ?: return
         val params = overlayParams ?: return
@@ -275,3 +271,8 @@ class ScreenCaptureService : Service() {
             (location[0] + view.width - inset).coerceIn(0, screenWidth),
             (location[1] + view.height - inset).coerceIn(0, screenHeight)
         )
+        RobotController.scanRectScreen = rect
+    }
+
+    private fun startAutomationLoop() {
+        automationJob?.cancel()
