@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -15,13 +16,24 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 
 class ScreenCaptureService : Service() {
 
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+
+    private var captureThread: HandlerThread? = null
+    private var captureHandler: Handler? = null
+
+    private val detector = HeartDetector()
+
+    private var lastTapX = -1f
+    private var lastTapY = -1f
+    private var lastTapTime = 0L
 
     private val projectionCallback =
         object : MediaProjection.Callback() {
@@ -73,9 +85,76 @@ class ScreenCaptureService : Service() {
             val width = metrics.widthPixels
             val height = metrics.heightPixels
 
+            captureThread = HandlerThread("HeartCapture").apply {
+                start()
+            }
+            captureHandler = Handler(captureThread!!.looper)
+
             imageReader = ImageReader.newInstance(
-                width, height, PixelFormat.RGBA_8888, 2
+                width,
+                height,
+                PixelFormat.RGBA_8888,
+                2
             )
+
+            imageReader?.setOnImageAvailableListener({ reader ->
+                val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
+
+                try {
+                    val plane = image.planes[0]
+                    val buffer = plane.buffer
+                    val pixelStride = plane.pixelStride
+                    val rowStride = plane.rowStride
+                    val paddedWidth = rowStride / pixelStride
+
+                    val paddedBitmap = Bitmap.createBitmap(
+                        paddedWidth,
+                        image.height,
+                        Bitmap.Config.ARGB_8888
+                    )
+
+                    paddedBitmap.copyPixelsFromBuffer(buffer)
+
+                    val bitmap = Bitmap.createBitmap(
+                        paddedBitmap,
+                        0,
+                        0,
+                        image.width,
+                        image.height
+                    )
+
+                    paddedBitmap.recycle()
+
+                    val points = detector.detect(bitmap)
+                    bitmap.recycle()
+
+                    val now = SystemClock.elapsedRealtime()
+
+                    val target = points.firstOrNull { point ->
+                        val samePoint =
+                            kotlin.math.abs(point.x - lastTapX) < 45 &&
+                            kotlin.math.abs(point.y - lastTapY) < 45
+
+                        !samePoint || now - lastTapTime > 5000
+                    }
+
+                    if (target != null &&
+                        now - lastTapTime > 700
+                    ) {
+                        val service = HeartAccessibilityService.instance
+
+                        if (service?.tapAt(target.x, target.y) == true) {
+                            lastTapX = target.x
+                            lastTapY = target.y
+                            lastTapTime = now
+                        }
+                    }
+
+                } catch (_: Exception) {
+                } finally {
+                    image.close()
+                }
+            }, captureHandler)
 
             virtualDisplay = projection?.createVirtualDisplay(
                 "HeartRobotScreen",
@@ -109,6 +188,7 @@ class ScreenCaptureService : Service() {
         virtualDisplay?.release()
         imageReader?.close()
         projection?.stop()
+        captureThread?.quitSafely()
         super.onDestroy()
     }
 
